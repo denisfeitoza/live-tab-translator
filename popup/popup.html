@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Live Tab Translator</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div id="app">
+    <header>
+      <div class="logo">
+        <div class="logo-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z" fill="#6366f1" opacity="0.2"/>
+            <path d="M12 15c1.66 0 3-1.34 3-3V6c0-1.66-1.34-3-3-3S9 4.34 9 6v6c0 1.66 1.34 3 3 3z" fill="#6366f1"/>
+            <path d="M17 12c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V22h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z" fill="#6366f1"/>
+          </svg>
+        </div>
+        <h1>Live Translator</h1>
+      </div>
+      <button id="btn-settings" class="icon-btn" title="Configurações">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M12 1v4M12 19v4M4.22 4.22l2.83 2.83M16.95 16.95l2.83 2.83M1 12h4M19 12h4M4.22 19.78l2.83-2.83M16.95 7.05l2.83-2.83"/>
+        </svg>
+      </button>
+    </header>
+
+    <!-- Painel principal -->
+    <section id="panel-main">
+      <!-- Container de toasts (#21) -->
+      <div id="toast-container" aria-live="polite"></div>
+
+      <div id="status-bar" class="status-idle" aria-live="polite">
+        <span class="status-dot"></span>
+        <span id="status-text">Pronto para capturar</span>
+        <span id="status-meta" class="status-meta hidden">
+          <span id="status-queue" class="status-chip" title="Chunks aguardando">·</span>
+          <span id="status-last" class="status-chip" title="Última transcrição">—</span>
+          <span id="status-lang" class="status-chip" title="Idioma detectado">—</span>
+          <span id="status-silence" class="status-chip silence hidden" title="Silêncio detectado">silêncio</span>
+        </span>
+        <span id="status-meter" class="status-meter hidden" aria-hidden="true">
+          <span class="meter-bar"></span>
+          <span class="meter-bar"></span>
+          <span class="meter-bar"></span>
+          <span class="meter-bar"></span>
+          <span class="meter-bar"></span>
+        </span>
+      </div>
+
+      <div class="controls">
+        <div class="select-group">
+          <label for="source-lang">Idioma de origem</label>
+          <select id="source-lang">
+            <option value="auto">Detectar automaticamente</option>
+            <option value="en">Inglês</option>
+            <option value="ar">Árabe</option>
+            <option value="ur">Urdu</option>
+            <option value="es">Espanhol</option>
+            <option value="fr">Francês</option>
+            <option value="de">Alemão</option>
+            <option value="zh">Chinês</option>
+            <option value="ja">Japonês</option>
+            <option value="ko">Coreano</option>
+            <option value="ru">Russo</option>
+            <option value="hi">Hindi</option>
+            <option value="tr">Turco</option>
+          </select>
+        </div>
+
+        <div class="capture-row">
+          <button id="btn-capture" class="btn-primary" aria-label="Iniciar captura de áudio">
+            <svg class="icon-mic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+              <line x1="12" y1="19" x2="12" y2="23"/>
+              <line x1="8" y1="23" x2="16" y2="23"/>
+            </svg>
+            <span id="btn-capture-text">Iniciar Captura</span>
+          </button>
+
+          <button id="btn-widget" class="btn-secondary widget-toggle" disabled aria-label="Mostrar widget na página">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+              <line x1="3" y1="9" x2="21" y2="9"/>
+            </svg>
+            <span id="btn-widget-text">Mostrar Widget</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Última fala em destaque (#3) -->
+      <div id="last-utterance-card" class="hidden" aria-label="Última transcrição">
+        <div class="last-header">
+          <span class="last-label">Última fala</span>
+          <span id="last-time" class="last-time">—</span>
+        </div>
+        <div id="last-original" class="last-original hidden"></div>
+        <div id="last-translated" class="last-translated">—</div>
+        <div class="last-actions">
+          <button id="btn-copy-last" class="chip-btn" type="button" title="Copiar tradução">Copiar</button>
+          <button id="btn-reply-last" class="chip-btn" type="button" title="Responder a essa frase no widget">Responder</button>
+          <button id="btn-copy-last30" class="chip-btn" type="button" title="Copiar últimos 30s">Últimos 30s</button>
+          <button id="btn-summarize" class="chip-btn primary" type="button" title="Resumir reunião com IA">Resumir</button>
+        </div>
+      </div>
+
+      <!-- Quick Reply: digite em PT, traduz pro idioma da reunião -->
+      <div id="quick-reply">
+        <div class="quick-header">
+          <span>Responder agora (PT → idioma da reunião)</span>
+          <span id="quick-target-label" class="quick-target">inglês</span>
+        </div>
+        <div class="quick-input-row">
+          <textarea id="quick-input" rows="2" placeholder="Digite a resposta em português…"></textarea>
+        </div>
+        <div class="quick-actions">
+          <button id="quick-translate-btn" class="btn-secondary quick-btn" type="button">
+            <span id="quick-translate-text">Traduzir</span>
+          </button>
+          <button id="quick-copy-btn" class="btn-secondary quick-btn" type="button" disabled>Copiar</button>
+          <button id="quick-clear-btn" class="icon-btn" type="button" title="Limpar">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="18" y1="6" x2="6" y2="18"/>
+              <line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>
+        <div id="quick-result" class="quick-result hidden"></div>
+      </div>
+
+      <div id="transcription-area">
+        <div id="transcription-toolbar">
+          <span>Transcrições</span>
+          <div class="toolbar-actions">
+            <button id="btn-filter-star" class="icon-btn" title="Mostrar só destacadas" aria-pressed="false" aria-label="Filtrar destacadas">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+              </svg>
+            </button>
+            <button id="btn-export" class="icon-btn" title="Exportar" aria-label="Exportar transcrições">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+            </button>
+            <button id="btn-clear" class="icon-btn" title="Limpar histórico" aria-label="Limpar histórico">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6"/>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="search-row">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input type="search" id="search-input" placeholder="Buscar nas transcrições…" />
+          <button id="search-clear" class="icon-btn-sm hidden" type="button" title="Limpar busca">×</button>
+        </div>
+
+        <!-- Menu de export -->
+        <div id="export-menu" class="export-menu hidden">
+          <button data-format="txt">Exportar como .txt</button>
+          <button data-format="md">Exportar como .md</button>
+          <button data-format="srt">Exportar como .srt (legendas)</button>
+          <button data-format="json">Exportar como .json (cru)</button>
+          <button data-format="copy">Copiar tudo para a área de transferência</button>
+        </div>
+
+        <div id="empty-state">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.5" opacity="0.5">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+          </svg>
+          <p>As transcrições aparecerão aqui</p>
+        </div>
+        <div id="transcriptions-list"></div>
+      </div>
+    </section>
+
+    <!-- Painel de configurações -->
+    <section id="panel-settings" class="hidden">
+      <div class="settings-header">
+        <button id="btn-back" class="icon-btn" title="Voltar">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M19 12H5M12 19l-7-7 7-7"/>
+          </svg>
+        </button>
+        <h2>Configurações</h2>
+      </div>
+
+      <div class="settings-form">
+        <div class="section-title">Chaves de API</div>
+
+        <div class="form-group">
+          <label for="groq-api-key">Chave API Groq <span class="badge badge-recommended">Recomendado</span></label>
+          <div class="input-wrapper">
+            <input type="password" id="groq-api-key" placeholder="gsk_...">
+            <button class="icon-btn-sm toggle-key-btn" data-target="groq-api-key" title="Mostrar/Ocultar">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+          <small>Gratuito e ultra-rápido. <a href="https://console.groq.com/keys" target="_blank" style="color: #818cf8">Obter chave grátis</a></small>
+        </div>
+
+        <div class="form-group">
+          <label for="openai-api-key">Chave API OpenAI <span class="badge badge-optional">Opcional</span></label>
+          <div class="input-wrapper">
+            <input type="password" id="openai-api-key" placeholder="sk-...">
+            <button class="icon-btn-sm toggle-key-btn" data-target="openai-api-key" title="Mostrar/Ocultar">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+          <small>Necessária apenas se usar OpenAI como provedor</small>
+        </div>
+
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="keys-session-only">
+            <span>Guardar chaves só na memória do navegador (apagam ao fechar o Chrome)</span>
+          </label>
+          <small>Mais seguro em PC compartilhado. Ao desmarcar, as chaves voltam a ser salvas normalmente ao clicar em Salvar.</small>
+        </div>
+
+        <div class="section-title">Contexto da reunião</div>
+
+        <div class="form-group">
+          <label for="meeting-context">Glossário/contexto (opcional, melhora muito a tradução)</label>
+          <textarea id="meeting-context" rows="3" placeholder="Ex.: reunião comercial sobre contrato XPTO. Empresas: Acme, Globex. Pessoas: João (cliente), Maria (CSM). Termos: SLA, churn, ARR…"></textarea>
+          <small>Enviado como contexto para o LLM em cada tradução. Ajuda a resolver pronomes e jargões.</small>
+        </div>
+
+        <div class="section-title">Transcrição</div>
+
+        <div class="form-group">
+          <label for="transcription-provider">Provedor de transcrição</label>
+          <select id="transcription-provider">
+            <option value="groq">Groq Whisper v3 Turbo (grátis, ultra-rápido)</option>
+            <option value="openai">OpenAI Whisper (pago, confiável)</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="chunk-duration">Duração do chunk (segundos)</label>
+          <input type="range" id="chunk-duration" min="3" max="15" value="5" step="1">
+          <div class="range-labels">
+            <span>3s</span>
+            <span id="chunk-value">5s</span>
+            <span>15s</span>
+          </div>
+          <small>Menor = mais rápido, mas menos preciso. Maior = mais preciso, mas mais delay. (Os chunks agora se sobrepõem 250 ms — sem perda de palavras na borda.)</small>
+        </div>
+
+        <div class="section-title">Tradução</div>
+
+        <div class="form-group">
+          <label for="translation-provider">Provedor de tradução</label>
+          <select id="translation-provider">
+            <option value="groq">Groq Llama 3.3 70B (grátis, rápido)</option>
+            <option value="openai">OpenAI GPT-4o-mini (pago, alta qualidade)</option>
+            <option value="free">MyMemory (grátis, qualidade básica)</option>
+          </select>
+        </div>
+
+        <div class="section-title">Exibição</div>
+
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="show-original" checked>
+            <span>Mostrar texto original</span>
+          </label>
+        </div>
+
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="show-overlay" checked>
+            <span>Mostrar overlay na página</span>
+          </label>
+        </div>
+
+        <div class="section-title">Atalhos de teclado</div>
+        <div class="form-group">
+          <ul class="shortcuts-list">
+            <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd> Iniciar/parar captura</li>
+            <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>W</kbd> Mostrar/ocultar widget</li>
+            <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> Modo legendas (frase grande)</li>
+            <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> Passar clique pelo widget</li>
+            <li><kbd>Esc</kbd> (no widget) Ocultar</li>
+          </ul>
+          <small>Personalize em <code>chrome://extensions/shortcuts</code></small>
+        </div>
+
+        <div class="section-title">Gravação</div>
+
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" id="save-original-audio" checked>
+            <span>Salvar áudio original na pasta de downloads (ligado por padrão)</span>
+          </label>
+          <small>WebM na pasta de downloads do Chrome. Mesmo prefixo no nome (ex.: …-part01, …-part02). Persistido em IndexedDB — recupera mesmo se o Chrome travar.</small>
+        </div>
+
+        <div class="form-group">
+          <label for="audio-segment">Duração de cada arquivo de áudio</label>
+          <select id="audio-segment">
+            <option value="1">1 minuto (mais arquivos, perda mínima se travar)</option>
+            <option value="3" selected>3 minutos (recomendado)</option>
+            <option value="5">5 minutos</option>
+            <option value="10">10 minutos (poucos arquivos, perda maior se travar)</option>
+            <option value="20">20 minutos</option>
+          </select>
+          <small>Reuniões longas geram vários arquivos. Use <code>ffmpeg -f concat</code> pra juntar tudo depois.</small>
+        </div>
+
+        <button id="btn-save" class="btn-primary btn-save">Salvar Configurações</button>
+        <div id="save-feedback" class="hidden">Configurações salvas!</div>
+      </div>
+    </section>
+
+    <!-- Modal de resumo da reunião (#36) -->
+    <div id="summary-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="summary-modal-title">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h2 id="summary-modal-title">Resumo da reunião</h2>
+          <button id="summary-close" class="icon-btn" type="button" title="Fechar" aria-label="Fechar">×</button>
+        </div>
+        <div class="modal-body">
+          <div id="summary-loading" class="hidden">
+            <div class="spinner" aria-hidden="true"></div>
+            <span>Gerando resumo com IA…</span>
+          </div>
+          <pre id="summary-output" class="hidden"></pre>
+          <div id="summary-empty">Clique em <strong>Gerar resumo</strong> para analisar a reunião.</div>
+        </div>
+        <div class="modal-footer">
+          <span id="summary-meta" class="meta-text"></span>
+          <div class="modal-actions">
+            <button id="summary-generate" class="btn-primary" type="button">Gerar resumo</button>
+            <button id="summary-copy" class="btn-secondary" type="button" disabled>Copiar</button>
+            <button id="summary-download" class="btn-secondary" type="button" disabled>Baixar .md</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

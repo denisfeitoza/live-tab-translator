@@ -1,0 +1,73 @@
+{
+  "manifest_version": 3,
+  "name": "Live Tab Translator",
+  "version": "1.4.0",
+  "description": "Transcreve áudio da aba do navegador em tempo real e traduz para português (suporta Inglês, Árabe, Urdu e mais)",
+  "permissions": [
+    "tabCapture",
+    "activeTab",
+    "offscreen",
+    "storage",
+    "scripting",
+    "downloads",
+    "alarms"
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "commands": {
+    "toggle-capture": {
+      "suggested_key": {
+        "default": "Alt+Shift+L",
+        "mac": "Alt+Shift+L"
+      },
+      "description": "Iniciar/parar captura"
+    },
+    "toggle-widget": {
+      "suggested_key": {
+        "default": "Alt+Shift+W",
+        "mac": "Alt+Shift+W"
+      },
+      "description": "Mostrar/ocultar widget na página"
+    },
+    "toggle-captions": {
+      "suggested_key": {
+        "default": "Alt+Shift+C",
+        "mac": "Alt+Shift+C"
+      },
+      "description": "Alternar modo legendas (frase grande)"
+    },
+    "toggle-clickthrough": {
+      "suggested_key": {
+        "default": "Alt+Shift+P",
+        "mac": "Alt+Shift+P"
+      },
+      "description": "Alternar passar clique pelo widget"
+    },
+    "focus-quick-reply": {
+      "suggested_key": {
+        "default": "Alt+Shift+R",
+        "mac": "Alt+Shift+R"
+      },
+      "description": "Focar no quick reply do widget para responder agora"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "host_permissions": [
+    "https://api.openai.com/*",
+    "https://api.groq.com/*",
+    "https://api.mymemory.translated.net/*"
+  ]
+}
