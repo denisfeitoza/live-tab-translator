@@ -161,6 +161,37 @@ async function flushPersistNow() {
   });
 }
 
+/**
+ * Entrega um segmento ao Service Worker para download.
+ *
+ * O blob URL é criado AQUI porque o offscreen é contexto DOM — o Service Worker
+ * não tem URL.createObjectURL. E vai como string, porque ArrayBuffer não
+ * sobrevive à serialização do sendMessage (chegava como {} do outro lado, e o
+ * download era descartado em silêncio).
+ *
+ * Lança se o SW não confirmar que o arquivo chegou ao disco. Quem chama só pode
+ * apagar a cópia do IndexedDB quando esta promise resolve.
+ */
+async function downloadSegmentViaSW(blob, { partIndex, filenameBase }) {
+  const blobUrl = URL.createObjectURL(blob);
+  try {
+    const res = await chrome.runtime.sendMessage({
+      target: 'service-worker',
+      action: 'full-session-audio',
+      blobUrl,
+      mimeType: blob.type,
+      partIndex,
+      filenameBase
+    });
+    if (!res || !res.success) {
+      throw new Error(res?.error || 'Service Worker não confirmou o download');
+    }
+  } finally {
+    // Seguro: o SW só responde depois do download concluir.
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
 async function recoverOrphanAudio() {
   try {
     const all = await persistGetAll();
@@ -176,18 +207,15 @@ async function recoverOrphanAudio() {
           await persistDelete(rec.id);
           continue;
         }
-        const buffer = await blob.arrayBuffer();
-        await chrome.runtime.sendMessage({
-          target: 'service-worker',
-          action: 'full-session-audio',
-          audioBuffer: buffer,
-          mimeType: blob.type,
+        await downloadSegmentViaSW(blob, {
           partIndex: rec.partIndex,
           filenameBase: (rec.filenameBase || 'recovered') + '-recovered'
         });
+        // Só apaga com o arquivo confirmado em disco. Se falhar, o registro
+        // fica e é tentado de novo no próximo start do Service Worker.
         await persistDelete(rec.id);
       } catch (e) {
-        console.error('Falha ao recuperar segmento órfão:', e);
+        console.error('Falha ao recuperar segmento órfão (mantido no DB):', e);
       }
     }
   } catch (e) {
@@ -246,19 +274,15 @@ function closeSessionSegment({ rotate, userStop }) {
           const blob = new Blob(sessionChunks, { type: mime });
           sessionChunks.length = 0;
           if (blob.size > 0) {
-            const buffer = await blob.arrayBuffer();
             try {
-              await chrome.runtime.sendMessage({
-                target: 'service-worker',
-                action: 'full-session-audio',
-                audioBuffer: buffer,
-                mimeType: blob.type,
+              await downloadSegmentViaSW(blob, {
                 partIndex: partToSend,
                 filenameBase: sessionFilenameBase
               });
+              // Arquivo confirmado em disco → pode soltar a cópia do DB.
               if (segMeta) await persistDelete(segMeta.id).catch(() => {});
             } catch (sendErr) {
-              console.error('Falha ao enviar segmento ao SW (mantido no DB):', sendErr);
+              console.error('Falha ao salvar segmento (mantido no DB):', sendErr);
             }
           } else if (segMeta) {
             await persistDelete(segMeta.id).catch(() => {});
@@ -269,20 +293,19 @@ function closeSessionSegment({ rotate, userStop }) {
             if (rec && rec.blobs && rec.blobs.length > 0) {
               const blob = new Blob(rec.blobs, { type: rec.mimeType || mime });
               if (blob.size >= 22) {
-                const buffer = await blob.arrayBuffer();
-                await chrome.runtime.sendMessage({
-                  target: 'service-worker',
-                  action: 'full-session-audio',
-                  audioBuffer: buffer,
-                  mimeType: blob.type,
+                await downloadSegmentViaSW(blob, {
                   partIndex: rec.partIndex,
                   filenameBase: rec.filenameBase
                 });
+                await persistDelete(segMeta.id).catch(() => {});
+              } else {
+                await persistDelete(segMeta.id).catch(() => {});
               }
+            } else {
+              await persistDelete(segMeta.id).catch(() => {});
             }
-            await persistDelete(segMeta.id).catch(() => {});
           } catch (e) {
-            console.error('Falha ao drenar DB para download:', e);
+            console.error('Falha ao drenar DB para download (mantido no DB):', e);
           }
         }
       } catch (e) {

@@ -53,11 +53,7 @@
       "description": "Alternar passar clique pelo widget"
     },
     "focus-quick-reply": {
-      "suggested_key": {
-        "default": "Alt+Shift+R",
-        "mac": "Alt+Shift+R"
-      },
-      "description": "Focar no quick reply do widget para responder agora"
+      "description": "Focar no quick reply do widget para responder agora (configure o atalho em chrome://extensions/shortcuts)"
     }
   },
   "icons": {
@@ -68,6 +64,7 @@
   "host_permissions": [
     "https://api.openai.com/*",
     "https://api.groq.com/*",
-    "https://api.mymemory.translated.net/*"
+    "https://api.mymemory.translated.net/*",
+    "<all_urls>"
   ]
 }

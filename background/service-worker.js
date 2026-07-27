@@ -127,21 +127,26 @@ chrome.commands?.onCommand.addListener(async (command) => {
         const next = !data.widgetVisible;
         await chrome.storage.local.set({ widgetVisible: next });
         const display = await chrome.storage.local.get(['showOriginal']);
-        notifyContentScript(currentTabId, {
+        broadcastToOverlays({
           action: 'toggle-widget',
           visible: next,
           showOriginal: display.showOriginal !== false
         });
+        // Ao reexibir, a aba ativa pode ainda não ter o widget injetado.
+        if (next) {
+          const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+          if (active?.id != null) await ensureOverlayInTab(active.id);
+        }
         break;
       }
       case 'toggle-captions': {
         if (!currentTabId) return;
-        notifyContentScript(currentTabId, { action: 'toggle-captions' });
+        broadcastToOverlays({ action: 'toggle-captions' });
         break;
       }
       case 'toggle-clickthrough': {
         if (!currentTabId) return;
-        notifyContentScript(currentTabId, { action: 'toggle-clickthrough' });
+        broadcastToOverlays({ action: 'toggle-clickthrough' });
         break;
       }
       case 'focus-quick-reply': {
@@ -150,13 +155,18 @@ chrome.commands?.onCommand.addListener(async (command) => {
         const data = await chrome.storage.local.get(['widgetVisible', 'showOriginal']);
         if (data.widgetVisible === false) {
           await chrome.storage.local.set({ widgetVisible: true });
-          notifyContentScript(currentTabId, {
+          broadcastToOverlays({
             action: 'toggle-widget',
             visible: true,
             showOriginal: data.showOriginal !== false
           });
         }
-        notifyContentScript(currentTabId, { action: 'focus-quick-reply' });
+        // Só a aba ativa deve receber o foco do quick reply.
+        const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (active?.id != null) {
+          await ensureOverlayInTab(active.id);
+          notifyContentScript(active.id, { action: 'focus-quick-reply' });
+        }
         break;
       }
     }
@@ -256,6 +266,7 @@ async function startCapture(tabId) {
   await chrome.storage.local.set({ widgetVisible: shouldShowOverlay });
   notifyPopup({ action: 'status-update', status: 'capturing' });
   if (shouldShowOverlay) {
+    overlayTabs.add(tabId);
     notifyContentScript(tabId, {
       action: 'show-overlay',
       showOriginal: overlaySettings.showOriginal !== false,
@@ -286,10 +297,55 @@ async function injectContentScript(tabId) {
       target: { tabId },
       files: ['content/overlay.css']
     });
+    return true;
   } catch (e) {
+    // Páginas restritas (chrome://, web store, visualizador de PDF) recusam
+    // injeção — nessas o widget não tem como aparecer.
     console.warn('Content script injection skipped:', e.message);
+    return false;
   }
 }
+
+// ── Espelho do overlay nas demais abas ──
+// O widget é content script: só existe dentro da aba onde foi injetado, por
+// isso sumia ao trocar de aba. Agora ele é injetado sob demanda na aba que
+// ficar ativa, e os eventos passam a ser transmitidos para todas as abas
+// espelhadas. Ele continua dentro da página — não flutua sobre outros apps.
+const overlayTabs = new Set();
+
+async function ensureOverlayInTab(tabId) {
+  if (tabId == null || !isCapturing) return;
+
+  const settings = await chrome.storage.local.get([
+    'widgetVisible', 'showOriginal', 'audioSegmentMinutes', 'captureStartTime'
+  ]);
+  if (settings.widgetVisible === false) return;
+
+  const injected = await injectContentScript(tabId);
+  if (!injected) {
+    overlayTabs.delete(tabId);
+    return;
+  }
+  overlayTabs.add(tabId);
+
+  notifyContentScript(tabId, {
+    action: 'show-overlay',
+    showOriginal: settings.showOriginal !== false,
+    captureStartTime: settings.captureStartTime ?? null,
+    segmentMinutes: clampSegmentMinutes(settings.audioSegmentMinutes)
+  });
+}
+
+function broadcastToOverlays(message) {
+  for (const tabId of overlayTabs) notifyContentScript(tabId, message);
+}
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  if (!isCapturing) return;
+  ensureOverlayInTab(tabId).catch((e) =>
+    console.warn('Espelho do overlay falhou:', e?.message)
+  );
+});
 
 async function stopCapture(opts = {}) {
   chrome.runtime.sendMessage({
@@ -297,9 +353,8 @@ async function stopCapture(opts = {}) {
     action: 'stop-capture'
   });
 
-  if (currentTabId) {
-    notifyContentScript(currentTabId, { action: 'hide-overlay' });
-  }
+  broadcastToOverlays({ action: 'hide-overlay' });
+  overlayTabs.clear();
 
   isCapturing = false;
   const tabIdSnapshot = currentTabId;
@@ -346,28 +401,23 @@ async function tryAutoRestart(reason) {
 
 // Aba recarregou → reinjeta overlay; se a captura parou, tenta restart
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
-  if (!isCapturing || tabId !== currentTabId) return;
+  if (!isCapturing) return;
+  // Navegar destrói o content script — reinjeta na aba capturada e em qualquer
+  // aba onde o widget esteja espelhado.
+  if (tabId !== currentTabId && !overlayTabs.has(tabId)) return;
   if (changeInfo.status !== 'complete') return;
 
   try {
-    await injectContentScript(tabId);
-    const overlaySettings = await chrome.storage.local.get([
-      'widgetVisible', 'showOriginal'
-    ]);
-    if (overlaySettings.widgetVisible !== false) {
-      setTimeout(() => {
-        notifyContentScript(tabId, {
-          action: 'show-overlay',
-          showOriginal: overlaySettings.showOriginal !== false
-        });
-      }, 250);
-    }
+    setTimeout(() => {
+      ensureOverlayInTab(tabId).catch(() => {});
+    }, 250);
   } catch (e) {
     console.warn('Re-inject após navegação falhou:', e?.message);
   }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  overlayTabs.delete(tabId);
   if (isCapturing && tabId === currentTabId) {
     stopCapture().catch(() => {});
   }
@@ -436,17 +486,13 @@ function broadcastStatus(extra = {}) {
     ...extra
   };
   chrome.runtime.sendMessage(payload).catch(() => {});
-  if (currentTabId != null) {
-    notifyContentScript(currentTabId, { ...payload, target: 'overlay' });
-  }
+  broadcastToOverlays({ ...payload, target: 'overlay' });
 }
 
 // Stream de níveis de áudio em alta frequência (vindo do offscreen)
 function broadcastAudioLevel(rms) {
   lastRmsLevel = rms;
-  if (currentTabId != null) {
-    notifyContentScript(currentTabId, { action: 'audio-level', rms });
-  }
+  broadcastToOverlays({ action: 'audio-level', rms });
   // Para popup só mandar se aberto: usa sendMessage que não erra
   chrome.runtime.sendMessage({ target: 'popup', action: 'audio-level', rms }).catch(() => {});
 }
@@ -646,9 +692,7 @@ async function transcribeAndTranslate(item) {
   notifyPopup({ action: 'status-update', status: 'capturing' });
   broadcastStatus({ force: true });
 
-  if (tabIdSnapshot) {
-    notifyContentScript(tabIdSnapshot, { action: 'transcription-result', ...result });
-  }
+  broadcastToOverlays({ action: 'transcription-result', ...result });
 }
 
 function cryptoId() {
@@ -1022,45 +1066,74 @@ function base64ToBlob(base64, mimeType) {
   return new Blob(byteArrays, { type: mimeType });
 }
 
-function normalizeAudioBuffer(raw) {
-  if (!raw) return null;
-  if (raw instanceof ArrayBuffer) return raw;
-  if (ArrayBuffer.isView(raw)) {
-    return raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
-  }
-  return null;
+// ── Downloads confirmados ──
+// Registrado no topo do módulo: um listener criado dentro de função async não
+// sobrevive à suspensão do Service Worker nem o acorda para o evento.
+const pendingDownloads = new Map();       // downloadId → { resolve, reject }
+const DOWNLOAD_CONFIRM_TIMEOUT_MS = 120000;
+
+function settleDownload(id, error) {
+  const entry = pendingDownloads.get(id);
+  if (!entry) return;
+  pendingDownloads.delete(id);
+  if (error) entry.reject(error);
+  else entry.resolve();
 }
 
+chrome.downloads.onChanged.addListener((delta) => {
+  if (!pendingDownloads.has(delta.id)) return;
+  if (delta.error?.current) {
+    settleDownload(delta.id, new Error(delta.error.current));
+    return;
+  }
+  const state = delta.state?.current;
+  if (state === 'complete') settleDownload(delta.id);
+  else if (state === 'interrupted') settleDownload(delta.id, new Error('download interrompido'));
+});
+
+async function waitForDownloadComplete(downloadId) {
+  // O download pode ter terminado antes de registrarmos o waiter.
+  const [item] = await chrome.downloads.search({ id: downloadId });
+  if (item?.state === 'complete') return;
+  if (item?.state === 'interrupted') {
+    throw new Error(item.error || 'download interrompido');
+  }
+
+  await new Promise((resolve, reject) => {
+    pendingDownloads.set(downloadId, { resolve, reject });
+    setTimeout(() => {
+      settleDownload(downloadId, new Error('timeout aguardando o download concluir'));
+    }, DOWNLOAD_CONFIRM_TIMEOUT_MS);
+  });
+}
+
+// O blob URL é criado no offscreen (contexto DOM) — o Service Worker não tem
+// URL.createObjectURL, e ArrayBuffer não sobrevive ao sendMessage (vira {}).
+// Aqui só chega a string da URL, que é JSON-safe.
 async function saveFullSessionAudio(message) {
-  const mimeType =
-    message.mimeType && String(message.mimeType).includes('webm')
-      ? message.mimeType
-      : 'audio/webm';
-
-  let buffer = normalizeAudioBuffer(message.audioBuffer);
-  if (!buffer && message.audioBase64) {
-    buffer = await base64ToBlob(message.audioBase64, mimeType).arrayBuffer();
+  const url = message.blobUrl;
+  if (!url || typeof url !== 'string') {
+    throw new Error('segmento sem blobUrl');
   }
-  if (!buffer || buffer.byteLength < 22) return;
 
-  const blob = new Blob([buffer], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  try {
-    const base =
-      message.filenameBase ||
-      new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const part =
-      message.partIndex != null
-        ? `-part${String(message.partIndex).padStart(2, '0')}`
-        : '';
-    await chrome.downloads.download({
-      url,
-      filename: `live-tab-translator-audio-${base}${part}.webm`,
-      saveAs: false
-    });
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const base =
+    message.filenameBase ||
+    new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const part =
+    message.partIndex != null
+      ? `-part${String(message.partIndex).padStart(2, '0')}`
+      : '';
+
+  const downloadId = await chrome.downloads.download({
+    url,
+    filename: `live-tab-translator-audio-${base}${part}.webm`,
+    saveAs: false
+  });
+
+  // Só resolve quando o arquivo existe em disco. O offscreen usa essa
+  // confirmação para apagar a cópia do IndexedDB — nunca antes.
+  await waitForDownloadComplete(downloadId);
+  return downloadId;
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -1110,15 +1183,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return false;
 
       case 'full-session-audio':
-        saveFullSessionAudio(message).catch((err) => {
-          console.error('Erro ao salvar áudio da sessão:', err);
-          notifyPopup({
-            action: 'error',
-            severity: 'warn',
-            message: `Não foi possível salvar o áudio original: ${err.message}`
+        // Responde só depois do arquivo estar em disco: é essa confirmação que
+        // autoriza o offscreen a apagar a cópia do IndexedDB.
+        saveFullSessionAudio(message)
+          .then(() => sendResponse({ success: true }))
+          .catch((err) => {
+            console.error('Erro ao salvar áudio da sessão:', err);
+            notifyPopup({
+              action: 'error',
+              severity: 'warn',
+              message: `Não foi possível salvar o áudio original: ${err.message} (cópia mantida para nova tentativa)`
+            });
+            sendResponse({ success: false, error: err.message });
           });
-        });
-        return false;
+        return true;
 
       case 'get-status':
         chrome.storage.local.get(['isCapturing', 'currentTabId'], (res) => {
@@ -1167,28 +1245,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case 'toggle-widget': {
-        const toggleTabId = message.tabId || currentTabId;
         (async () => {
           const display = await chrome.storage.local.get(['showOriginal']);
-          const payload = {
+          // Grava antes de injetar: ensureOverlayInTab lê widgetVisible.
+          await chrome.storage.local.set({ widgetVisible: message.visible });
+
+          broadcastToOverlays({
             action: 'toggle-widget',
             visible: message.visible,
             showOriginal: display.showOriginal !== false
-          };
-          if (toggleTabId) {
-            try {
-              await chrome.tabs.sendMessage(toggleTabId, payload);
-            } catch {
-              try {
-                await injectContentScript(toggleTabId);
-                await new Promise((r) => setTimeout(r, 300));
-                await chrome.tabs.sendMessage(toggleTabId, payload);
-              } catch (e) {
-                console.warn('Could not re-inject content script:', e);
-              }
-            }
+          });
+
+          if (message.visible) {
+            const target = message.tabId
+              || (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.id
+              || currentTabId;
+            if (target != null) await ensureOverlayInTab(target);
           }
-          await chrome.storage.local.set({ widgetVisible: message.visible });
           sendResponse({ success: true });
         })().catch(() => {
           sendResponse({ success: false });
