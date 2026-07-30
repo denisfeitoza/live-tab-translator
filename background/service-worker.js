@@ -224,7 +224,7 @@ async function startCapture(tabId) {
   await injectContentScript(tabId);
 
   const settings = await chrome.storage.local.get([
-    'chunkDuration', 'saveOriginalAudio', 'audioSegmentMinutes'
+    'chunkDuration', 'saveOriginalAudio'
   ]);
 
   const streamId = await new Promise((resolve, reject) => {
@@ -237,15 +237,12 @@ async function startCapture(tabId) {
     });
   });
 
-  const segmentMinutes = clampSegmentMinutes(settings.audioSegmentMinutes);
-
   chrome.runtime.sendMessage({
     target: 'offscreen',
     action: 'start-capture',
     streamId,
     chunkDuration: settings.chunkDuration || 5,
-    saveOriginalAudio: settings.saveOriginalAudio !== false,
-    segmentMs: segmentMinutes * 60 * 1000
+    saveOriginalAudio: settings.saveOriginalAudio !== false
   });
 
   isCapturing = true;
@@ -255,8 +252,7 @@ async function startCapture(tabId) {
   await chrome.storage.local.set({
     isCapturing: true,
     currentTabId: tabId,
-    captureStartTime,
-    audioSegmentMinutes: segmentMinutes
+    captureStartTime
   });
   setupKeepalive();
 
@@ -270,21 +266,9 @@ async function startCapture(tabId) {
     notifyContentScript(tabId, {
       action: 'show-overlay',
       showOriginal: overlaySettings.showOriginal !== false,
-      captureStartTime,
-      segmentMinutes
+      captureStartTime
     });
   }
-}
-
-const ALLOWED_SEGMENT_MINUTES = [1, 3, 5, 10, 20];
-function clampSegmentMinutes(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 3;
-  if (ALLOWED_SEGMENT_MINUTES.includes(n)) return n;
-  return ALLOWED_SEGMENT_MINUTES.reduce(
-    (best, m) => (Math.abs(m - n) < Math.abs(best - n) ? m : best),
-    3
-  );
 }
 
 async function injectContentScript(tabId) {
@@ -317,7 +301,7 @@ async function ensureOverlayInTab(tabId) {
   if (tabId == null || !isCapturing) return;
 
   const settings = await chrome.storage.local.get([
-    'widgetVisible', 'showOriginal', 'audioSegmentMinutes', 'captureStartTime'
+    'widgetVisible', 'showOriginal', 'captureStartTime'
   ]);
   if (settings.widgetVisible === false) return;
 
@@ -331,8 +315,7 @@ async function ensureOverlayInTab(tabId) {
   notifyContentScript(tabId, {
     action: 'show-overlay',
     showOriginal: settings.showOriginal !== false,
-    captureStartTime: settings.captureStartTime ?? null,
-    segmentMinutes: clampSegmentMinutes(settings.audioSegmentMinutes)
+    captureStartTime: settings.captureStartTime ?? null
   });
 }
 
@@ -1119,14 +1102,9 @@ async function saveFullSessionAudio(message) {
   const base =
     message.filenameBase ||
     new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const part =
-    message.partIndex != null
-      ? `-part${String(message.partIndex).padStart(2, '0')}`
-      : '';
-
   const downloadId = await chrome.downloads.download({
     url,
-    filename: `live-tab-translator-audio-${base}${part}.webm`,
+    filename: `live-tab-translator-audio-${base}.webm`,
     saveAs: false
   });
 
@@ -1222,7 +1200,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const tKey = `transcriptions_${tabId}`;
           const data = await chrome.storage.local.get([
             tKey, 'widgetVisible', 'showOriginal', 'isCapturing',
-            'currentTabId', 'captureStartTime', 'audioSegmentMinutes',
+            'currentTabId', 'captureStartTime',
             'saveOriginalAudio', 'overlayCaptionsMode', 'overlayClickThrough',
             'overlayGeometry', 'sourceLanguage'
           ]);
@@ -1233,7 +1211,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             isCapturing: !!data.isCapturing,
             isCurrentTab: data.currentTabId === tabId,
             captureStartTime: data.captureStartTime || null,
-            segmentMinutes: clampSegmentMinutes(data.audioSegmentMinutes),
             saveOriginalAudio: data.saveOriginalAudio !== false,
             captionsMode: !!data.overlayCaptionsMode,
             clickThrough: !!data.overlayClickThrough,

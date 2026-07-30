@@ -31,16 +31,12 @@ let sessionRecorder = null;
 const sessionChunks = [];
 let saveSessionAudio = false;
 let sessionMimeType = 'audio/webm';
-let sessionRotationTimer = null;
-let sessionPartIndex = 1;
 let sessionFilenameBase = '';
-
-const DEFAULT_SEGMENT_MS = 3 * 60 * 1000;
-let sessionSegmentMs = DEFAULT_SEGMENT_MS;
 
 const PERSIST_FLUSH_MS = 4000;
 let persistFlushTimer = null;
 let persistMeta = null;
+let persistSeq = 0;
 const persistQueue = [];
 
 let keepalivePort = null;
@@ -108,26 +104,62 @@ function dbReq(req) {
   });
 }
 
+// Append-only: cada flush vira uma linha própria. O formato antigo relia num
+// read-modify-write do registro inteiro — com a sessão inteira num arquivo só,
+// isso reescreveria a gravação completa a cada 4 s (O(n²) de disco).
 async function persistAppendBlobs(blobs) {
   if (!persistMeta || blobs.length === 0) return;
   const meta = persistMeta;
+  const seq = persistSeq++;
+  await dbRun('readwrite', (store) => dbReq(store.put({
+    id: `${meta.sessionId}#${String(seq).padStart(6, '0')}`,
+    sessionId: meta.sessionId,
+    seq,
+    filenameBase: meta.filenameBase,
+    mimeType: meta.mimeType,
+    blobs,
+    createdAt: Date.now()
+  })));
+}
+
+/** Remonta na ordem de gravação. Linhas do schema antigo não têm seq → 0. */
+function joinSessionRows(rows, fallbackMime) {
+  if (!rows || rows.length === 0) return null;
+  const ordered = [...rows].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const parts = ordered.flatMap((r) => r.blobs || []);
+  if (parts.length === 0) return null;
+  return new Blob(parts, {
+    type: ordered[0].mimeType || fallbackMime || 'audio/webm'
+  });
+}
+
+async function buildSessionBlobFromDB(sessionId, fallbackMime) {
+  if (!sessionId) return null;
+  const rows = await dbRun('readonly', (store) =>
+    dbReq(store.index('sessionId').getAll(IDBKeyRange.only(sessionId)))
+  );
+  return joinSessionRows(rows, fallbackMime);
+}
+
+async function persistDeleteSession(sessionId) {
+  if (!sessionId) return;
   await dbRun('readwrite', (store) => new Promise((resolve, reject) => {
-    const getReq = store.get(meta.id);
-    getReq.onerror = () => reject(getReq.error);
-    getReq.onsuccess = () => {
-      const existing = getReq.result;
-      const record = existing
-        ? { ...existing, blobs: existing.blobs.concat(blobs) }
-        : { ...meta, blobs, createdAt: Date.now() };
-      const putReq = store.put(record);
-      putReq.onerror = () => reject(putReq.error);
-      putReq.onsuccess = () => resolve();
+    const req = store.index('sessionId').openKeyCursor(IDBKeyRange.only(sessionId));
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) { resolve(); return; }
+      store.delete(cursor.primaryKey);
+      cursor.continue();
     };
   }));
 }
 
-async function persistDelete(id) {
-  await dbRun('readwrite', (store) => dbReq(store.delete(id)));
+async function persistDeleteRows(rows) {
+  if (!rows || rows.length === 0) return;
+  await dbRun('readwrite', (store) =>
+    Promise.all(rows.map((r) => dbReq(store.delete(r.id))))
+  );
 }
 
 async function persistGetAll() {
@@ -172,7 +204,7 @@ async function flushPersistNow() {
  * Lança se o SW não confirmar que o arquivo chegou ao disco. Quem chama só pode
  * apagar a cópia do IndexedDB quando esta promise resolve.
  */
-async function downloadSegmentViaSW(blob, { partIndex, filenameBase }) {
+async function downloadSegmentViaSW(blob, { filenameBase }) {
   const blobUrl = URL.createObjectURL(blob);
   try {
     const res = await chrome.runtime.sendMessage({
@@ -180,7 +212,6 @@ async function downloadSegmentViaSW(blob, { partIndex, filenameBase }) {
       action: 'full-session-audio',
       blobUrl,
       mimeType: blob.type,
-      partIndex,
       filenameBase
     });
     if (!res || !res.success) {
@@ -196,48 +227,36 @@ async function recoverOrphanAudio() {
   try {
     const all = await persistGetAll();
     if (!all || all.length === 0) return;
+
+    // Agrupa as fatias por sessão. Linhas gravadas pelo schema antigo (uma por
+    // parte, sem sessionId) viram cada uma a sua própria sessão.
+    const bySession = new Map();
     for (const rec of all) {
+      const key = rec.sessionId || rec.id;
+      if (!bySession.has(key)) bySession.set(key, []);
+      bySession.get(key).push(rec);
+    }
+
+    for (const rows of bySession.values()) {
       try {
-        if (!rec.blobs || rec.blobs.length === 0) {
-          await persistDelete(rec.id);
-          continue;
-        }
-        const blob = new Blob(rec.blobs, { type: rec.mimeType || 'audio/webm' });
-        if (blob.size < 22) {
-          await persistDelete(rec.id);
+        const blob = joinSessionRows(rows, 'audio/webm');
+        if (!blob || blob.size < 22) {
+          await persistDeleteRows(rows);
           continue;
         }
         await downloadSegmentViaSW(blob, {
-          partIndex: rec.partIndex,
-          filenameBase: (rec.filenameBase || 'recovered') + '-recovered'
+          filenameBase: (rows[0].filenameBase || 'recovered') + '-recuperado'
         });
-        // Só apaga com o arquivo confirmado em disco. Se falhar, o registro
-        // fica e é tentado de novo no próximo start do Service Worker.
-        await persistDelete(rec.id);
+        // Só apaga com o arquivo confirmado em disco. Se falhar, as fatias
+        // ficam e são tentadas de novo na próxima captura.
+        await persistDeleteRows(rows);
       } catch (e) {
-        console.error('Falha ao recuperar segmento órfão (mantido no DB):', e);
+        console.error('Falha ao recuperar áudio órfão (mantido no DB):', e);
       }
     }
   } catch (e) {
     console.error('recoverOrphanAudio falhou:', e);
   }
-}
-
-function clearSessionRotationTimer() {
-  if (sessionRotationTimer != null) {
-    clearTimeout(sessionRotationTimer);
-    sessionRotationTimer = null;
-  }
-}
-
-function scheduleSessionRotation() {
-  clearSessionRotationTimer();
-  if (!saveSessionAudio || !isRecording) return;
-  sessionRotationTimer = setTimeout(() => {
-    sessionRotationTimer = null;
-    if (!isRecording || !saveSessionAudio || !recordingStream) return;
-    runSessionExclusive(() => closeSessionSegment({ rotate: true }));
-  }, sessionSegmentMs);
 }
 
 function runSessionExclusive(fn) {
@@ -247,84 +266,53 @@ function runSessionExclusive(fn) {
   return sessionPipeline;
 }
 
-function closeSessionSegment({ rotate, userStop }) {
+/**
+ * Fecha a gravação e baixa UM arquivo com a sessão inteira, do início da
+ * captura até o "Parar". Um único MediaRecorder roda o tempo todo — não há
+ * corte em partes. A segurança contra queda não vem de fatiar o arquivo, e sim
+ * das fatias gravadas continuamente no IndexedDB, que são remontadas em ordem
+ * aqui ou na recuperação.
+ */
+function finalizeSessionRecording() {
   return new Promise((resolve) => {
     const sr = sessionRecorder;
-    const segMeta = persistMeta;
+    const sessionId = persistMeta?.sessionId || null;
+
     if (!sr || sr.state === 'inactive') {
-      if (userStop) {
-        sessionChunks.length = 0;
-        cleanupMedia();
-      }
+      sessionChunks.length = 0;
+      cleanupMedia();
       resolve();
       return;
     }
 
     sessionRecorder = null;
-    clearSessionRotationTimer();
-
-    const partToSend = sessionPartIndex;
     const mime = sr.mimeType || sessionMimeType;
+    const filenameBase = sessionFilenameBase;
 
     sr.onstop = async () => {
       try {
         await flushPersistNow();
 
-        if (sessionChunks.length > 0) {
-          const blob = new Blob(sessionChunks, { type: mime });
-          sessionChunks.length = 0;
-          if (blob.size > 0) {
-            try {
-              await downloadSegmentViaSW(blob, {
-                partIndex: partToSend,
-                filenameBase: sessionFilenameBase
-              });
-              // Arquivo confirmado em disco → pode soltar a cópia do DB.
-              if (segMeta) await persistDelete(segMeta.id).catch(() => {});
-            } catch (sendErr) {
-              console.error('Falha ao salvar segmento (mantido no DB):', sendErr);
-            }
-          } else if (segMeta) {
-            await persistDelete(segMeta.id).catch(() => {});
-          }
-        } else if (segMeta) {
-          try {
-            const rec = await dbRun('readonly', (store) => dbReq(store.get(segMeta.id)));
-            if (rec && rec.blobs && rec.blobs.length > 0) {
-              const blob = new Blob(rec.blobs, { type: rec.mimeType || mime });
-              if (blob.size >= 22) {
-                await downloadSegmentViaSW(blob, {
-                  partIndex: rec.partIndex,
-                  filenameBase: rec.filenameBase
-                });
-                await persistDelete(segMeta.id).catch(() => {});
-              } else {
-                await persistDelete(segMeta.id).catch(() => {});
-              }
-            } else {
-              await persistDelete(segMeta.id).catch(() => {});
-            }
-          } catch (e) {
-            console.error('Falha ao drenar DB para download (mantido no DB):', e);
-          }
+        // Caminho normal: os blobs em memória. Se a memória se perdeu (offscreen
+        // reciclado no meio), remonta a sessão inteira pelo IndexedDB.
+        const blob = sessionChunks.length > 0
+          ? new Blob(sessionChunks, { type: mime })
+          : await buildSessionBlobFromDB(sessionId, mime);
+        sessionChunks.length = 0;
+
+        if (blob && blob.size >= 22) {
+          await downloadSegmentViaSW(blob, { filenameBase });
+          // Arquivo confirmado em disco → solta as fatias do DB.
+          if (sessionId) await persistDeleteSession(sessionId).catch(() => {});
+        } else if (sessionId) {
+          await persistDeleteSession(sessionId).catch(() => {});
         }
       } catch (e) {
-        console.error('Erro ao finalizar segmento de sessão:', e);
+        console.error('Falha ao salvar o áudio da sessão (mantido no DB):', e);
       }
 
-      if (userStop) {
-        stopPersistFlush();
-        cleanupMedia();
-        resolve();
-        return;
-      }
-
-      if (rotate && isRecording && saveSessionAudio && recordingStream) {
-        sessionPartIndex += 1;
-        startSessionRecorder();
-        scheduleSessionRotation();
-      }
-
+      stopPersistFlush();
+      cleanupMedia();
       resolve();
     };
 
@@ -340,10 +328,9 @@ function closeSessionSegment({ rotate, userStop }) {
 function startSessionRecorder() {
   sessionChunks.length = 0;
   persistQueue.length = 0;
+  persistSeq = 0;
   persistMeta = {
-    id: `${sessionFilenameBase || 'session'}-part${String(sessionPartIndex).padStart(2, '0')}-${Date.now()}`,
-    sessionId: sessionFilenameBase,
-    partIndex: sessionPartIndex,
+    sessionId: `${sessionFilenameBase || 'session'}-${Date.now()}`,
     filenameBase: sessionFilenameBase,
     mimeType: sessionMimeType
   };
@@ -515,11 +502,13 @@ function notifySwError(message) {
 function forceCleanupAfterError() {
   isRecording = false;
   saveSessionAudio = false;
-  clearSessionRotationTimer();
   stopAllChunkRecorders();
   stopSilenceMonitor();
   stopPersistFlush();
-  sessionPartIndex = 1;
+  // As fatias já gravadas ficam no IndexedDB e são baixadas pela recuperação
+  // na próxima captura — por isso não apagamos nada aqui.
+  persistMeta = null;
+  persistSeq = 0;
   sessionFilenameBase = '';
   sessionPipeline = Promise.resolve();
   closeKeepalivePort();
@@ -548,14 +537,6 @@ async function startCapture(streamId, chunkDuration, options = {}) {
     ensureKeepalivePort();
 
     saveSessionAudio = options.saveOriginalAudio !== false;
-
-    if (typeof options.segmentMs === 'number' && Number.isFinite(options.segmentMs)) {
-      const minMs = 30 * 1000;
-      const maxMs = 30 * 60 * 1000;
-      sessionSegmentMs = Math.min(maxMs, Math.max(minMs, options.segmentMs));
-    } else {
-      sessionSegmentMs = DEFAULT_SEGMENT_MS;
-    }
 
     if (chunkDuration) {
       chunkDurationMs = Math.max(2000, chunkDuration * 1000);
@@ -586,9 +567,7 @@ async function startCapture(streamId, chunkDuration, options = {}) {
         ? 'audio/webm;codecs=opus'
         : 'audio/webm';
       sessionFilenameBase = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      sessionPartIndex = 1;
       startSessionRecorder();
-      scheduleSessionRotation();
     }
 
     startChunkRecorder();
@@ -651,20 +630,17 @@ function cleanupMedia() {
   recordingStream = null;
   saveSessionAudio = false;
   sessionFilenameBase = '';
-  sessionPartIndex = 1;
   persistMeta = null;
+  persistSeq = 0;
 }
 
 function stopCapture() {
   isRecording = false;
-  clearSessionRotationTimer();
   stopAllChunkRecorders();
   stopSilenceMonitor();
 
   if (saveSessionAudio || sessionRecorder) {
-    runSessionExclusive(() =>
-      closeSessionSegment({ rotate: false, userStop: true })
-    );
+    runSessionExclusive(() => finalizeSessionRecording());
     return;
   }
 
@@ -679,8 +655,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   switch (message.action) {
     case 'start-capture':
       startCapture(message.streamId, message.chunkDuration, {
-        saveOriginalAudio: message.saveOriginalAudio !== false,
-        segmentMs: message.segmentMs
+        saveOriginalAudio: message.saveOriginalAudio !== false
       });
       break;
     case 'stop-capture':

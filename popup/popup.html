@@ -309,19 +309,7 @@
             <input type="checkbox" id="save-original-audio" checked>
             <span>Salvar áudio original na pasta de downloads (ligado por padrão)</span>
           </label>
-          <small>WebM na pasta de downloads do Chrome. Mesmo prefixo no nome (ex.: …-part01, …-part02). Persistido em IndexedDB — recupera mesmo se o Chrome travar.</small>
-        </div>
-
-        <div class="form-group">
-          <label for="audio-segment">Duração de cada arquivo de áudio</label>
-          <select id="audio-segment">
-            <option value="1">1 minuto (mais arquivos, perda mínima se travar)</option>
-            <option value="3" selected>3 minutos (recomendado)</option>
-            <option value="5">5 minutos</option>
-            <option value="10">10 minutos (poucos arquivos, perda maior se travar)</option>
-            <option value="20">20 minutos</option>
-          </select>
-          <small>Reuniões longas geram vários arquivos. Use <code>ffmpeg -f concat</code> pra juntar tudo depois.</small>
+          <small>Um único WebM por captura, do início até você parar — sem partes para juntar depois. A gravação é persistida em IndexedDB enquanto roda, então uma queda do navegador não leva o que já foi capturado: o arquivo é recuperado na próxima captura.</small>
         </div>
 
         <button id="btn-save" class="btn-primary btn-save">Salvar Configurações</button>

@@ -80,7 +80,6 @@ function cacheElements() {
   elements.showOriginal = document.getElementById('show-original');
   elements.showOverlay = document.getElementById('show-overlay');
   elements.saveOriginalAudio = document.getElementById('save-original-audio');
-  elements.audioSegment = document.getElementById('audio-segment');
   elements.keysSessionOnly = document.getElementById('keys-session-only');
   elements.meetingContext = document.getElementById('meeting-context');
   elements.transcriptionsList = document.getElementById('transcriptions-list');
@@ -787,7 +786,7 @@ async function loadSettings() {
     'groqApiKey', 'openaiApiKey', 'transcriptionProvider',
     'sourceLanguage', 'chunkDuration',
     'translationProvider', 'showOriginal', 'showOverlay', 'saveOriginalAudio',
-    'audioSegmentMinutes', 'keysSessionOnly', 'meetingContext'
+    'keysSessionOnly', 'meetingContext'
   ]);
 
   const keysSessionOnly = !!settings.keysSessionOnly;
@@ -812,10 +811,6 @@ async function loadSettings() {
   if (settings.showOverlay !== undefined) elements.showOverlay.checked = settings.showOverlay;
   elements.saveOriginalAudio.checked = settings.saveOriginalAudio !== false;
   if (settings.meetingContext) elements.meetingContext.value = settings.meetingContext;
-
-  const allowedSegments = ['1', '3', '5', '10', '20'];
-  const segVal = String(settings.audioSegmentMinutes ?? 3);
-  elements.audioSegment.value = allowedSegments.includes(segVal) ? segVal : '3';
 }
 
 async function saveSettings() {
@@ -831,7 +826,6 @@ async function saveSettings() {
     showOriginal: elements.showOriginal.checked,
     showOverlay: elements.showOverlay.checked,
     saveOriginalAudio: elements.saveOriginalAudio.checked,
-    audioSegmentMinutes: parseInt(elements.audioSegment.value, 10) || 3,
     keysSessionOnly,
     meetingContext: elements.meetingContext.value.trim()
   };
